@@ -274,6 +274,10 @@ function registrar(io, socket) {
       io.to(nombre).emit('mensaje', mensaje);
 
       if (ia.mencionaIA(mensaje.texto)) {
+        const corte = payload.historialDesde;
+        const historialDesde = enDispositivo && Number.isSafeInteger(corte) && corte > 0 && corte <= Date.now()
+          ? new Date(corte)
+          : null;
         const deps = enDispositivo
           ? {
               completarFn: completadorEnDispositivo(socket, {
@@ -290,6 +294,7 @@ function registrar(io, socket) {
           pregunta: mensaje,
           diagrama: payload.diagrama,
           nombreProyecto: nombreProyectoActual,
+          historialDesde,
           participantes: () => nombresEnSala(idProyecto),
           emitir: (evento, datos) => io.to(nombre).emit(evento, datos),
           cambios: enDispositivo ? null : votaciones.cambiosPara(idProyecto, idDeSocket(socket)),
@@ -310,6 +315,16 @@ function registrar(io, socket) {
   socket.on('mensaje', (payload, respuesta) => enviarMensaje(payload, respuesta));
   // Un servidor anterior ignora este evento, con lo que jamás envía la consulta a OpenAI.
   socket.on('mensaje:dispositivo', (payload, respuesta) => enviarMensaje(payload, respuesta, true));
+
+  socket.on('ia:dispositivo:reiniciar-contexto', (payload, respuesta) => {
+    if (typeof respuesta !== 'function') return;
+    if (!idProyectoActual || payload?.idProyecto !== idProyectoActual) {
+      respuesta({ ok: false, message: 'No estás en la sala de este proyecto.' });
+      return;
+    }
+    // La pestaña conserva este corte aunque se vuelva a conectar. El chat sigue guardado.
+    respuesta({ ok: true, desde: Date.now() });
+  });
 
   /** Un voto con los botones del chat (CU-04). */
   socket.on('votar', async ({ idPropuesta, voto } = {}, respuesta) => {

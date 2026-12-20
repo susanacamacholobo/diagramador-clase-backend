@@ -50,6 +50,7 @@ function leerDiagrama(diagrama) {
  * @param {object} p.pregunta       el mensaje ya guardado que menciona a @IA
  * @param {unknown} p.diagrama      { resumen, contenido } del cliente que pregunta
  * @param {string} [p.nombreProyecto]
+ * @param {Date} [p.historialDesde]  corte del contexto de la IA local en esta pestaña
  * @param {() => Promise<string[]>} [p.participantes]  quien esta en la sala al responder
  * @param {(evento: string, datos: object) => void} p.emitir  a toda la sala
  * @param {boolean} [p.enVoz]  le preguntaron por voz (CU-03): responde con una nota de voz
@@ -64,6 +65,7 @@ async function responderPregunta(
     pregunta,
     diagrama,
     nombreProyecto,
+    historialDesde = null,
     participantes,
     emitir,
     enVoz = false,
@@ -92,7 +94,10 @@ async function responderPregunta(
       try {
         // El historial se lee AHORA, no cuando llego la pregunta: si estaba en cola, la
         // respuesta anterior de la IA ya esta guardada y tiene que verla.
-        const { mensajes } = await paginaAnterior(idProyecto, { limite: MAX_HISTORIAL + 20 });
+        const { mensajes } = await paginaAnterior(idProyecto, {
+          limite: MAX_HISTORIAL + 20,
+          ...(historialDesde ? { despuesDe: historialDesde } : {}),
+        });
         const hastaLaPregunta = mensajes.filter(
           (m) => new Date(m.fecha) <= new Date(pregunta.fecha),
         );

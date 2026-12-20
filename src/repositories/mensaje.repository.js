@@ -39,9 +39,16 @@ function aPublico(fila) {
  * Los `limite` mensajes anteriores a `antesDe` (o los ultimos, sin cursor), en orden
  * cronologico, y si quedan mas atras.
  */
-async function paginaAnterior(idProyecto, { antesDe = null, limite }) {
+async function paginaAnterior(idProyecto, { antesDe = null, despuesDe = null, limite }) {
   const filas = await prisma.mensaje.findMany({
-    where: { idProyecto },
+    where: {
+      idProyecto,
+      ...(despuesDe ? {
+        fecha: { gt: despuesDe },
+        // Una respuesta tardía a una pregunta anterior pertenece al contexto anterior.
+        OR: [{ autor: 'USUARIO' }, { pregunta: { fecha: { gt: despuesDe } } }],
+      } : {}),
+    },
     // El id desempata dos mensajes con la misma fecha: sin esto el orden entre ellos
     // no es estable y el cursor podria saltarse uno.
     orderBy: [{ fecha: 'desc' }, { idMensaje: 'desc' }],
