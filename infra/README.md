@@ -28,8 +28,8 @@ Dos cosas separadas:
 
 `aws-up.sh` crea dos repositorios ECR, el rol y el perfil de la instancia, el
 security group (80 y 443; sin 22, se entra por SSM), una Elastic IP, la
-instancia con Docker y el usuario IAM del CI con su access key. Los
-contenedores aparecen con el primer despliegue.
+instancia con Docker y un rol OIDC de GitHub Actions por repositorio.
+Los contenedores aparecen con el primer despliegue.
 
 - **Un solo dominio**: la app en `/` y la API en `/api`. No hay CORS y el
   frontend se compila con `VITE_API_URL=/api`.
@@ -38,8 +38,8 @@ contenedores aparecen con el primer despliegue.
   deploy (sin HTTPS el navegador no deja grabar notas de voz).
 - **PostgreSQL en la misma máquina**, en un volumen de Docker. El disco de la
   instancia es el único lugar donde están los datos.
-- **El usuario del CI solo puede desplegar**: subir imágenes a los dos
-  repositorios ECR y ejecutar comandos por SSM en *esta* instancia.
+- **Cada rol de GitHub Actions** permite publicar en su propio ECR y ejecutar
+  comandos por SSM en la instancia del proyecto, desde `main`.
 
 ## Puesta en marcha
 
@@ -81,28 +81,25 @@ Para usar un dominio propio en vez de sslip.io:
 `APP_DOMAIN=midominio.com ./infra/aws-up.sh`, y antes del primer deploy
 apunta su registro A a la IP que imprime el script.
 
-### 2. Cargar los secretos en GitHub
+### 2. Configurar GitHub Actions
 
-Si termina bien, deja `infra/secretos-github.txt` (está en `.gitignore`) con
-todos los secretos de cada repositorio, nombre y valor, separados en BACKEND
-y FRONTEND. Se cargan en *Settings > Secrets and variables > Actions > New
-repository secret*.
+`infra/configuracion-github.txt` indica los valores de `AWS_ACCOUNT_ID`,
+`AWS_REGION` y `APP_DOMAIN`. Crea o actualiza esas variables en *Settings →
+Secrets and variables → Actions → Variables* de los dos repositorios.
 
-| Repositorio | Secretos |
-|---|---|
-| backend | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `APP_DOMAIN`, `POSTGRES_PASSWORD`, `JWT_SECRET`, `OPENAI_API_KEY` |
-| frontend | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `APP_DOMAIN` |
-
-`OPENAI_API_KEY` la toma de la variable de entorno o del `.env` del backend.
-`POSTGRES_PASSWORD` no se puede cambiar después del primer despliegue: la
-base ya se creó con esa contraseña.
+- [Backend de Susana](https://github.com/susanacamacholobo/diagramador-clase-backend/settings/variables/actions)
+- [Frontend de Susana](https://github.com/susanacamacholobo/diagramador-clase-frontend/settings/variables/actions)
 
 ### 3. Primer despliegue
 
-Push a `main` (o *Actions > Run workflow*), **primero en el backend** y,
-cuando termine, en el frontend. El backend envía el `docker-compose.yml` y el
-`Caddyfile` y levanta PostgreSQL. Desde ahí, cada push a `main` de cualquiera
-de los dos se despliega solo.
+Ejecuta el comando de `infra/configuracion-github.txt` en la raíz del backend,
+con Docker y tu sesión de AWS activos. Este primer despliegue usa los secretos
+de `infra/.env.deploy` para inicializar PostgreSQL y la configuración del backend.
+`aws-up.sh` toma `OPENAI_API_KEY` de la variable de entorno o del `.env` local.
+
+Cuando termine, ejecuta *Actions → Desplegar frontend → Run workflow* en
+`main` del frontend. Los siguientes cambios en `main` se despliegan por GitHub
+Actions. El backend conserva los secretos de la instancia en esos despliegues.
 
 ## Pipelines
 

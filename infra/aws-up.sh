@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 #
 # Levanta en AWS todo lo que necesitan el backend y el frontend para correr y,
-# si termina bien, deja infra/secretos-github.txt con los secretos que van en
-# cada repositorio de GitHub (nombre y valor), para que los pipelines
-# desplieguen solos en cada push a main.
+# si termina bien, deja infra/configuracion-github.txt con las variables de
+# ambos repositorios e infra/.env.deploy para el primer despliegue del backend.
 #
 #   ./infra/aws-up.sh
 #
@@ -18,9 +17,10 @@
 #   SG          puertos 80 y 443 abiertos; sin 22, se entra por SSM
 #   Elastic IP  IP fija
 #   EC2         t3.micro con Docker, Docker Compose y 2 GB de swap
-#   IAM         usuario del CI con su access key; solo puede desplegar
+#   IAM         un rol OIDC de despliegue para cada repositorio de GitHub
 #
-# La aplicacion no se instala aqui: la despliegan los pipelines en cada push.
+# El primer despliegue del backend se hace desde su repositorio con la CLI local.
+# Despues, los pipelines despliegan en cada push a main.
 # En la instancia corren Caddy (HTTPS), la API, PostgreSQL y el build del
 # frontend, todo bajo el mismo dominio.
 #
@@ -49,8 +49,13 @@ INSTANCE_TYPE="${INSTANCE_TYPE:-t3.micro}"
 DISK_GB="${DISK_GB:-20}"
 APP_DOMAIN="${APP_DOMAIN:-}"
 
-GH_REPO_BACKEND="araccelirojas/diagramador-clase-backend"
-GH_REPO_FRONTEND="araccelirojas/diagramador-clase-frontend"
+GH_REPO_BACKEND="susanacamacholobo/diagramador-clase-backend"
+GH_REPO_FRONTEND="susanacamacholobo/diagramador-clase-frontend"
+# Identificadores inmutables de GitHub para la confianza OIDC.
+GH_OWNER_ID=237651024
+GH_BACKEND_ID=1504756886
+GH_FRONTEND_ID=1504757196
+GH_OIDC_HOST="token.actions.githubusercontent.com"
 
 # Los scripts de despliegue (infra/config.sh de cada repositorio) buscan los
 # recursos por estos nombres: no los cambies solo aqui.
@@ -60,12 +65,13 @@ ROLE_NAME="$PROJECT-ec2-role"
 PROFILE_NAME="$PROJECT-ec2-profile"
 SG_NAME="$PROJECT-sg"
 INSTANCE_NAME="$PROJECT"
-CI_USER="$PROJECT-ci"
-CI_POLICY="$PROJECT-ci-deploy"
+CI_BACKEND_ROLE="$PROJECT-backend-github-deploy"
+CI_FRONTEND_ROLE="$PROJECT-frontend-github-deploy"
 TAG="Key=Project,Value=$PROJECT"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_FILE="$DIR/secretos-github.txt"
+OUT_FILE="$DIR/configuracion-github.txt"
+BOOTSTRAP_ENV="$DIR/.env.deploy"
 TMP_DIR="$(mktemp -d)"
 
 # La terminal de verdad, guardada: si falla un comando con la salida a
@@ -192,18 +198,20 @@ terminar_instancia() {
   fi
 }
 
-# IAM no deja borrar un usuario con claves o politicas colgando.
-borrar_usuario_ci() {
-  local k
-  for k in $(awsc iam list-access-keys --user-name "$CI_USER" \
-               --query 'AccessKeyMetadata[].AccessKeyId' 2>/dev/null); do
-    awsc iam delete-access-key --user-name "$CI_USER" --access-key-id "$k" >/dev/null
-  done
-  awsc iam delete-user-policy --user-name "$CI_USER" --policy-name "$CI_POLICY" >/dev/null 2>&1
-  if awsc iam delete-user --user-name "$CI_USER" >/dev/null; then
-    deshecho "usuario IAM $CI_USER (con su access key)"
+borrar_rol_ci() {
+  awsc iam delete-role-policy --role-name "$1" --policy-name "$2" >/dev/null 2>&1
+  if awsc iam delete-role --role-name "$1" >/dev/null; then
+    deshecho "rol IAM $1"
   else
-    no_deshecho "usuario IAM $CI_USER"
+    no_deshecho "rol IAM $1"
+  fi
+}
+
+borrar_proveedor_oidc() {
+  if awsc iam delete-open-id-connect-provider --open-id-connect-provider-arn "$1" >/dev/null; then
+    deshecho "proveedor OIDC $1"
+  else
+    no_deshecho "proveedor OIDC $1"
   fi
 }
 
@@ -219,6 +227,7 @@ al_salir() {
   set +eEu
   if [ "$codigo" = 0 ]; then codigo=1; fi
   rm -f "$OUT_FILE.tmp"
+  if [ -n "${ENV_TEMP:-}" ]; then rm -f "$ENV_TEMP"; fi
 
   printf '\n%s==============================================================================%s\n' "$R" "$N"
   printf '%s FALLO en el paso %d/%d: %s%s\n' "$R" "$PASO" "$TOTAL" "$PASO_DESC" "$N"
@@ -289,8 +298,13 @@ fi
 if awsc iam get-instance-profile --instance-profile-name "$PROFILE_NAME" >/dev/null 2>&1; then
   EXISTENTES+=("perfil de instancia $PROFILE_NAME")
 fi
-if awsc iam get-user --user-name "$CI_USER" >/dev/null 2>&1; then
-  EXISTENTES+=("usuario IAM $CI_USER")
+for rol_ci in "$CI_BACKEND_ROLE" "$CI_FRONTEND_ROLE"; do
+  if awsc iam get-role --role-name "$rol_ci" >/dev/null 2>&1; then
+    EXISTENTES+=("rol IAM $rol_ci")
+  fi
+done
+if awsc iam get-user --user-name "$PROJECT-ci" >/dev/null 2>&1; then
+  EXISTENTES+=("usuario IAM anterior $PROJECT-ci")
 fi
 SGS="$(awsc ec2 describe-security-groups --filters "Name=group-name,Values=$SG_NAME" \
          --query 'SecurityGroups[].GroupId')"
@@ -492,15 +506,46 @@ awsc ec2 associate-address --instance-id "$INSTANCE_ID" --allocation-id "$ALLOC_
 ok "IP $PUBLIC_IP asociada"
 
 # ===========================================================================
-# 13. USUARIO DEL CI
+# 13. IDENTIDAD DEL CI
 # ===========================================================================
-paso "Creando el usuario IAM del CI ($CI_USER) y su access key"
-awsc iam create-user --user-name "$CI_USER" --tags "$TAG" >/dev/null
-DESHACER+=("borrar_usuario_ci")
+paso "Configurando GitHub Actions con OIDC"
+PROVEEDOR_OIDC="arn:aws:iam::$ACCOUNT:oidc-provider/$GH_OIDC_HOST"
+OIDC_EXISTENTE="$(awsc iam list-open-id-connect-providers \
+  --query "OpenIDConnectProviderList[?Arn=='$PROVEEDOR_OIDC'].Arn | [0]")"
+if vacio "$OIDC_EXISTENTE"; then
+  awsc iam create-open-id-connect-provider --url "https://$GH_OIDC_HOST" \
+    --client-id-list sts.amazonaws.com >/dev/null
+  DESHACER+=("borrar_proveedor_oidc '$PROVEEDOR_OIDC'")
+else
+  AUDIENCIA_STS="$(awsc iam get-open-id-connect-provider \
+    --open-id-connect-provider-arn "$PROVEEDOR_OIDC" --query "contains(ClientIDList, 'sts.amazonaws.com')")"
+  [[ "$AUDIENCIA_STS" == True || "$AUDIENCIA_STS" == true ]] \
+    || falla "el proveedor OIDC de GitHub existente requiere la audiencia sts.amazonaws.com"
+fi
 
-# Solo puede subir imagenes a los dos repositorios del proyecto y ejecutar
-# comandos en ESTA instancia. No puede crear ni borrar nada.
-cat > "$TMP_DIR/politica-ci.json" <<JSON
+crear_rol_ci() {
+  local rol="$1" repo_github="$2" repo_id="$3" repo_ecr="$4" politica="$5"
+  local sujeto="repo:${repo_github%/*}@$GH_OWNER_ID/${repo_github#*/}@$repo_id:ref:refs/heads/main"
+
+  cat > "$TMP_DIR/confianza-ci.json" <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "Federated": "$PROVEEDOR_OIDC" },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": { "StringEquals": {
+      "$GH_OIDC_HOST:aud": "sts.amazonaws.com",
+      "$GH_OIDC_HOST:sub": "$sujeto"
+    } }
+  }]
+}
+JSON
+  awsc iam create-role --role-name "$rol" --tags "$TAG" \
+    --assume-role-policy-document "$(archivo_cli "$TMP_DIR/confianza-ci.json")" >/dev/null
+  DESHACER+=("borrar_rol_ci '$rol' '$politica'")
+
+  cat > "$TMP_DIR/politica-ci.json" <<JSON
 {
   "Version": "2012-10-17",
   "Statement": [
@@ -511,8 +556,7 @@ cat > "$TMP_DIR/politica-ci.json" <<JSON
                   "ecr:CompleteLayerUpload", "ecr:DescribeRepositories",
                   "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload",
                   "ecr:PutImage", "ecr:UploadLayerPart" ],
-      "Resource": [ "arn:aws:ecr:$AWS_REGION:$ACCOUNT:repository/$ECR_BACKEND",
-                    "arn:aws:ecr:$AWS_REGION:$ACCOUNT:repository/$ECR_FRONTEND" ] },
+      "Resource": "arn:aws:ecr:$AWS_REGION:$ACCOUNT:repository/$repo_ecr" },
     { "Sid": "EncontrarLaInstancia", "Effect": "Allow",
       "Action": [ "ec2:DescribeInstances", "ssm:DescribeInstanceInformation",
                   "sts:GetCallerIdentity" ],
@@ -527,15 +571,13 @@ cat > "$TMP_DIR/politica-ci.json" <<JSON
   ]
 }
 JSON
-awsc iam put-user-policy --user-name "$CI_USER" --policy-name "$CI_POLICY" \
-  --policy-document "$(archivo_cli "$TMP_DIR/politica-ci.json")" >/dev/null
-ok "politica $CI_POLICY: solo subir imagenes y desplegar en $INSTANCE_ID"
+  awsc iam put-role-policy --role-name "$rol" --policy-name "$politica" \
+    --policy-document "$(archivo_cli "$TMP_DIR/politica-ci.json")" >/dev/null
+  ok "$repo_github (main): $rol, ECR $repo_ecr, EC2 $INSTANCE_ID"
+}
 
-CLAVE="$(awsc iam create-access-key --user-name "$CI_USER" \
-           --query 'AccessKey.[AccessKeyId,SecretAccessKey]')"
-CI_KEY_ID="$(cut -f1 <<<"$CLAVE")"
-CI_KEY_SECRET="$(cut -f2 <<<"$CLAVE")"
-ok "access key $CI_KEY_ID"
+crear_rol_ci "$CI_BACKEND_ROLE" "$GH_REPO_BACKEND" "$GH_BACKEND_ID" "$ECR_BACKEND" "$PROJECT-backend-deploy"
+crear_rol_ci "$CI_FRONTEND_ROLE" "$GH_REPO_FRONTEND" "$GH_FRONTEND_ID" "$ECR_FRONTEND" "$PROJECT-frontend-deploy"
 
 # ===========================================================================
 # 14. SSM
@@ -596,102 +638,53 @@ fi
 ok "Docker y Docker Compose listos"
 
 # ===========================================================================
-# 16. SECRETOS PARA GITHUB
+# 16. CONFIGURACION DEL DESPLIEGUE
 # ===========================================================================
-paso "Escribiendo los secretos de GitHub en $OUT_FILE"
+paso "Guardando la configuracion de despliegue"
 
-secreto() { printf '%s\n    %s\n\n' "$1" "$2"; }
-
-if [ -n "$OPENAI_API_KEY" ]; then
-  VALOR_OPENAI="$OPENAI_API_KEY"
-else
-  VALOR_OPENAI="(no encontre ninguna clave: crea este secreto cuando la tengas; sin ella la IA responde 503)"
-fi
+ENV_TEMP="$(mktemp "$DIR/.env.deploy.XXXXXX")"
+printf 'POSTGRES_PASSWORD=%s\nJWT_SECRET=%s\nOPENAI_API_KEY=%s\n' \
+  "$POSTGRES_PASSWORD" "$JWT_SECRET" "$OPENAI_API_KEY" > "$ENV_TEMP"
 
 if [ "$DOMINIO_PROPIO" = 1 ]; then
-  NOTA_DNS="ANTES del primer deploy, en el panel DNS de $APP_DOMAIN: registro A
-   con nombre @ (o el subdominio) apuntando a $PUBLIC_IP. Sin eso Caddy no
-   puede sacar el certificado HTTPS."
+  NOTA_DNS="Configura el registro A de $APP_DOMAIN para que apunte a $PUBLIC_IP."
 else
-  NOTA_DNS="No hay que tocar ningun DNS: $APP_DOMAIN ya resuelve a $PUBLIC_IP."
+  NOTA_DNS="$APP_DOMAIN ya resuelve a $PUBLIC_IP."
 fi
 
-{
-  cat <<CABECERA
-================================================================================
- SECRETOS DE GITHUB - $PROJECT
- Generado el $(date '+%Y-%m-%d %H:%M') por infra/aws-up.sh
- Cuenta AWS $ACCOUNT - region $AWS_REGION
+cat > "$OUT_FILE.tmp" <<GUIA
+Configuracion de despliegue de $PROJECT
+Aplicacion: https://$APP_DOMAIN
+API: https://$APP_DOMAIN/api/health
 
- TIENE CREDENCIALES EN CLARO: no lo subas a git ni lo compartas.
-================================================================================
+Crea o actualiza estas variables de repositorio en Settings > Secrets and
+variables > Actions > Variables, en ambos repositorios:
 
- Aplicacion:  https://$APP_DOMAIN
- API:         https://$APP_DOMAIN/api/health
+  https://github.com/$GH_REPO_BACKEND/settings/variables/actions
+  https://github.com/$GH_REPO_FRONTEND/settings/variables/actions
 
- Donde se cargan: en cada repositorio, Settings > Secrets and variables >
- Actions > New repository secret. Copia el NOMBRE y el VALOR tal cual.
+  AWS_ACCOUNT_ID=$ACCOUNT
+  AWS_REGION=$AWS_REGION
+  APP_DOMAIN=$APP_DOMAIN
 
+GitHub Actions usa OIDC con los roles $CI_BACKEND_ROLE y $CI_FRONTEND_ROLE.
+Los secretos de la aplicacion quedan en $BOOTSTRAP_ENV y se usan desde tu equipo.
 
-################################################################################
- BACKEND  -  $GH_REPO_BACKEND
- https://github.com/$GH_REPO_BACKEND/settings/secrets/actions
-################################################################################
+Primer despliegue de la instancia nueva:
+  1. $NOTA_DNS
+  2. Con Docker y la sesion de AWS activos, ejecuta en la raiz de
+     https://github.com/$GH_REPO_BACKEND:
+       APP_DOMAIN='$APP_DOMAIN' AWS_REGION='$AWS_REGION' ENV_FILE='./infra/.env.deploy' bash infra/aws-deploy.sh
+  3. En https://github.com/$GH_REPO_FRONTEND/actions ejecuta "Desplegar frontend"
+     sobre main. Espera que termine y abre https://$APP_DOMAIN.
 
-CABECERA
-  secreto AWS_ACCESS_KEY_ID "$CI_KEY_ID"
-  secreto AWS_SECRET_ACCESS_KEY "$CI_KEY_SECRET"
-  secreto AWS_REGION "$AWS_REGION"
-  secreto APP_DOMAIN "$APP_DOMAIN"
-  secreto POSTGRES_PASSWORD "$POSTGRES_PASSWORD"
-  secreto JWT_SECRET "$JWT_SECRET"
-  secreto OPENAI_API_KEY "$VALOR_OPENAI"
-  cat <<FRONTEND
+Los siguientes pushes a main despliegan desde GitHub. El backend conserva
+la configuracion y los secretos que se instalaron en el primer despliegue.
+GUIA
 
-################################################################################
- FRONTEND  -  $GH_REPO_FRONTEND
- https://github.com/$GH_REPO_FRONTEND/settings/secrets/actions
-################################################################################
-
-FRONTEND
-  secreto AWS_ACCESS_KEY_ID "$CI_KEY_ID"
-  secreto AWS_SECRET_ACCESS_KEY "$CI_KEY_SECRET"
-  secreto AWS_REGION "$AWS_REGION"
-  secreto APP_DOMAIN "$APP_DOMAIN"
-  cat <<PIE
-
-================================================================================
- PRIMER DESPLIEGUE
-================================================================================
- 1. $NOTA_DNS
- 2. Carga los secretos de arriba en los dos repositorios.
- 3. Backend primero: push a main (o Actions > "Desplegar backend" > Run
-    workflow). Espera a que termine: deja Caddy, la API y PostgreSQL
-    corriendo en la instancia.
- 4. Frontend despues: push a main (o "Desplegar frontend" > Run workflow).
- 5. Abre https://$APP_DOMAIN
-
- Desde ahi, cada push a main de cualquiera de los dos repositorios se
- despliega solo.
-
- POSTGRES_PASSWORD no se puede cambiar despues del primer despliegue: la base
- ya se creo con esa contrasena.
-
-================================================================================
- RECURSOS CREADOS  (para borrarlos todos: ./infra/aws-down.sh)
-================================================================================
- Instancia EC2       $INSTANCE_ID ($INSTANCE_TYPE)
- IP publica          $PUBLIC_IP ($ALLOC_ID)
- Security group      $SG_ID
- Rol / perfil        $ROLE_NAME / $PROFILE_NAME
- Usuario del CI      $CI_USER
- ECR                 $ECR_BACKEND, $ECR_FRONTEND
- Consola remota      aws ssm start-session --target $INSTANCE_ID --region $AWS_REGION
-PIE
-} > "$OUT_FILE.tmp"
+mv "$ENV_TEMP" "$BOOTSTRAP_ENV"
 mv "$OUT_FILE.tmp" "$OUT_FILE"
-chmod 600 "$OUT_FILE" 2>/dev/null || true
-ok "archivo escrito"
+ok "configuracion y secretos locales escritos"
 
 TERMINADO=1
 

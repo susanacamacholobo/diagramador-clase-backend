@@ -5,7 +5,9 @@ generated/
 
 # Salida de infra/aws-up.sh y secretos para desplegar a mano: credenciales en claro.
 secretos-github.txt
+configuracion-github.txt
 .env.deploy
+.env.deploy.*
 credenciales-github.txt
 backups/
 

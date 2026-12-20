@@ -22,10 +22,12 @@ PROFILE_NAME="$PROJECT-ec2-profile"
 SG_NAME="$PROJECT-sg"
 INSTANCE_NAME="$PROJECT"
 CI_USER="$PROJECT-ci"
+CI_BACKEND_ROLE="$PROJECT-backend-github-deploy"
+CI_FRONTEND_ROLE="$PROJECT-frontend-github-deploy"
 REMOTE_DIR="/opt/$PROJECT"
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_FILE="$DIR/secretos-github.txt"
+OUT_FILE="$DIR/configuracion-github.txt"
 
 if [ -t 1 ]; then
   R=$'\033[31m'; G=$'\033[32m'; Y=$'\033[33m'; B=$'\033[1;34m'; D=$'\033[2m'; N=$'\033[0m'
@@ -77,7 +79,8 @@ cat <<RESUMEN
     Elastic IP           ${ALLOC_IDS:-(no existe)}
     Security group       ${SG_IDS:-(no existe)}
     Rol y perfil         $ROLE_NAME, $PROFILE_NAME
-    Usuario del CI       $CI_USER (sus access keys dejan de servir)
+    Roles de GitHub     $CI_BACKEND_ROLE, $CI_FRONTEND_ROLE
+    Usuario CI anterior $CI_USER (si existe)
     Repositorios ECR     $ECR_REPOS
 
 RESUMEN
@@ -175,7 +178,23 @@ else
   skip "no hay rol"
 fi
 
-log "Usuario del CI"
+# El proveedor OIDC es compartido por la cuenta. Solo se borran los roles del proyecto.
+log "Roles de GitHub Actions"
+for componente in backend frontend; do
+  rol_ci="$PROJECT-$componente-github-deploy"
+  if awsc iam get-role --role-name "$rol_ci" >/dev/null 2>&1; then
+    politicas="$(awsc iam list-role-policies --role-name "$rol_ci" --query 'PolicyNames[]')"
+    politica_ci="$PROJECT-$componente-deploy"
+    for politica in $politicas; do
+      if [ "$politica" = "$politica_ci" ]; then
+        awsc iam delete-role-policy --role-name "$rol_ci" --policy-name "$politica_ci" >/dev/null
+      fi
+    done
+    if awsc iam delete-role --role-name "$rol_ci" >/dev/null; then ok "$rol_ci borrado"; else warn "no pude borrar $rol_ci"; fi
+  fi
+done
+
+log "Usuario anterior del CI"
 if awsc iam get-user --user-name "$CI_USER" >/dev/null 2>&1; then
   for k in $(awsc iam list-access-keys --user-name "$CI_USER" --query 'AccessKeyMetadata[].AccessKeyId'); do
     awsc iam delete-access-key --user-name "$CI_USER" --access-key-id "$k" >/dev/null
@@ -207,7 +226,7 @@ done
 echo
 if [ "$FALLOS" = 0 ]; then
   printf '%sTodo eliminado.%s\n' "$G" "$N"
-  [ -f "$OUT_FILE" ] && printf 'El archivo %s quedo con credenciales que ya no sirven: puedes borrarlo.\n' "$OUT_FILE"
+  [ -f "$OUT_FILE" ] && printf 'La configuracion local anterior esta en %s.\n' "$OUT_FILE"
   exit 0
 fi
 printf '%s%d cosas no se pudieron borrar (ver los !! de arriba). Vuelve a lanzar el script.%s\n' "$R" "$FALLOS" "$N"

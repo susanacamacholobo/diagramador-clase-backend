@@ -22,7 +22,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AWS_REGION: us-east-1
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID || '125022370147' }}
   APP_DOMAIN: ${{ vars.APP_DOMAIN || '54-160-249-34.sslip.io' }}
 
 jobs:
@@ -67,9 +68,9 @@ jobs:
       - name: Configurar credenciales de AWS
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: arn:aws:iam::125022370147:role/diagramador-backend-github-deploy
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/diagramador-backend-github-deploy
           role-session-name: diagramador-${{ github.run_id }}-${{ github.run_attempt }}
-          allowed-account-ids: '125022370147'
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Construir, subir y desplegar
