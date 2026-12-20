@@ -10,7 +10,7 @@
 # La unica diferencia es de donde salen los secretos:
 #
 #   en tu maquina   del fichero .env.deploy
-#   en Actions      de las variables de entorno que inyectan los secretos
+#   en CI con USE_INSTANCE_ENV=1, del .env existente en la instancia
 #
 # Si una variable esta definida en el entorno, gana sobre el fichero: asi el
 # pipeline no necesita ningun .env.deploy en el repositorio.
@@ -23,6 +23,7 @@ source infra/lib.sh
 
 MOSTRAR_LOGS=0
 if [ "${1:-}" = "--logs" ]; then MOSTRAR_LOGS=1; fi
+USE_INSTANCE_ENV="${USE_INSTANCE_ENV:-0}"
 
 check_aws
 [ -n "$APP_DOMAIN" ] || die "falta APP_DOMAIN: es un secreto del repositorio (lo genera infra/aws-up.sh del backend)"
@@ -30,7 +31,9 @@ check_aws
 # ---------------------------------------------------------------------------
 # 1. Reunir la configuracion
 # ---------------------------------------------------------------------------
-if [ -f "$ENV_FILE" ]; then
+if [ "$USE_INSTANCE_ENV" = "1" ]; then
+  log "Se conserva la configuracion de la instancia"
+elif [ -f "$ENV_FILE" ]; then
   log "Leyendo secretos de $ENV_FILE"
   # Se cargan sin pisar lo que ya venga del entorno.
   while IFS= read -r linea; do
@@ -44,8 +47,10 @@ else
   skip "sin $ENV_FILE: los secretos salen del entorno"
 fi
 
-: "${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD (en $ENV_FILE o en el entorno)}"
-: "${JWT_SECRET:?falta JWT_SECRET (en $ENV_FILE o en el entorno)}"
+if [ "$USE_INSTANCE_ENV" != "1" ]; then
+  : "${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD (en $ENV_FILE o en el entorno)}"
+  : "${JWT_SECRET:?falta JWT_SECRET (en $ENV_FILE o en el entorno)}"
+fi
 
 INSTANCE_ID="$(find_instance)"
 [ -n "$INSTANCE_ID" ] || die "no encuentro la instancia '$INSTANCE_NAME'. Ejecuta antes aws-up.sh"
@@ -71,7 +76,12 @@ awsc ecr get-login-password | docker login --username AWS --password-stdin "${RE
 # --platform explicito: EC2 es x86_64 y aqui se puede estar construyendo desde
 # un portatil ARM, donde el build por defecto saldria arm64 y no arrancaria.
 log "Construyendo la imagen (unos minutos la primera vez)"
-docker build --platform linux/amd64 -t "$IMAGE" -t "$REPO_URI:latest" .
+BUILD_LABELS=()
+if [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  BUILD_LABELS+=(--label "org.opencontainers.image.source=${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY"
+                 --label "org.opencontainers.image.revision=$GITHUB_SHA")
+fi
+docker build --platform linux/amd64 "${BUILD_LABELS[@]}" -t "$IMAGE" -t "$REPO_URI:latest" .
 
 log "Subiendo a ECR"
 docker push "$IMAGE"
@@ -81,7 +91,9 @@ ok "imagen publicada"
 # ---------------------------------------------------------------------------
 # 3. Preparar los ficheros que van a la instancia
 # ---------------------------------------------------------------------------
-REMOTE_ENV="$(cat <<ENVEOF
+B64_ENV=''
+if [ "$USE_INSTANCE_ENV" != "1" ]; then
+  REMOTE_ENV="$(cat <<ENVEOF
 # Generado por infra/aws-deploy.sh. No editar a mano en la instancia:
 # el siguiente despliegue lo sobrescribe.
 APP_IMAGE=$IMAGE
@@ -111,8 +123,9 @@ AUTOSAVE_INTERVAL_MS=${AUTOSAVE_INTERVAL_MS:-15000}
 AUTO_MIGRATE=${AUTO_MIGRATE:-true}
 ENVEOF
 )"
+  B64_ENV="$(printf '%s\n' "$REMOTE_ENV" | b64)"
+fi
 
-B64_ENV="$(printf '%s\n' "$REMOTE_ENV" | b64)"
 B64_COMPOSE="$(b64 < deploy/docker-compose.yml)"
 B64_CADDY="$(b64 < deploy/Caddyfile)"
 
@@ -124,7 +137,19 @@ set -euo pipefail
 mkdir -p $REMOTE_DIR
 cd $REMOTE_DIR
 
-echo '$B64_ENV'     | base64 -d > .env
+if [ '$USE_INSTANCE_ENV' = '1' ]; then
+  if [ ! -s .env ] || [ "\$(grep -c '^APP_IMAGE=' .env || true)" != '1' ]; then
+    echo 'Falta la configuracion existente del backend en la instancia' >&2
+    exit 1
+  fi
+  nuevo_env=\$(mktemp .env.XXXXXX)
+  trap 'rm -f -- "\$nuevo_env"' EXIT
+  sed 's|^APP_IMAGE=.*|APP_IMAGE=$IMAGE|' .env > "\$nuevo_env"
+  mv -f -- "\$nuevo_env" .env
+  trap - EXIT
+else
+  echo '$B64_ENV' | base64 -d > .env
+fi
 echo '$B64_COMPOSE' | base64 -d > docker-compose.yml
 echo '$B64_CADDY'   | base64 -d > Caddyfile
 chmod 600 .env

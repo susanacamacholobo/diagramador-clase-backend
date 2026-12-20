@@ -21,11 +21,9 @@ concurrency:
   group: deploy-backend
   cancel-in-progress: false
 
-# Los valores salen de infra/secretos-github.txt, que genera infra/aws-up.sh.
 env:
-  AWS_REGION: ${{ secrets.AWS_REGION }}
-  # Dominio unico: la aplicacion en / y la API en /api, misma instancia.
-  APP_DOMAIN: ${{ secrets.APP_DOMAIN }}
+  AWS_REGION: us-east-1
+  APP_DOMAIN: ${{ vars.APP_DOMAIN || '54-160-249-34.sslip.io' }}
 
 jobs:
   pruebas:
@@ -58,6 +56,10 @@ jobs:
   desplegar:
     name: Desplegar en AWS
     needs: pruebas
+    if: github.ref == 'refs/heads/main' && github.repository == 'susanacamacholobo/diagramador-clase-backend'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,26 +67,15 @@ jobs:
       - name: Configurar credenciales de AWS
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: arn:aws:iam::125022370147:role/diagramador-backend-github-deploy
+          role-session-name: diagramador-${{ github.run_id }}-${{ github.run_attempt }}
+          allowed-account-ids: '125022370147'
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Construir, subir y desplegar
-        # Sin .env.deploy en el repositorio: aws-deploy.sh toma del entorno
-        # todas las variables que no encuentra en fichero.
+        # Los valores de produccion se conservan en el .env de la instancia.
         env:
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          JWT_EXPIRES_IN: ${{ vars.JWT_EXPIRES_IN || '7d' }}
-          BCRYPT_ROUNDS: ${{ vars.BCRYPT_ROUNDS || '10' }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-5.6-terra' }}
-          OPENAI_VOZ_MODELO: ${{ vars.OPENAI_VOZ_MODELO || 'gpt-realtime-2.1-mini' }}
-          OPENAI_VOZ: ${{ vars.OPENAI_VOZ || 'marin' }}
-          AUTOSAVE_INTERVAL_MS: ${{ vars.AUTOSAVE_INTERVAL_MS || '15000' }}
-          # El fichero no existe en el runner; nombrarlo vacio evita que el
-          # script intente leer uno que no le corresponde.
-          ENV_FILE: .env.deploy
+          USE_INSTANCE_ENV: '1'
         run: bash infra/aws-deploy.sh
 
       - name: Resumen
