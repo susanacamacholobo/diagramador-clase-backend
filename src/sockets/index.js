@@ -280,6 +280,8 @@ function registrar(io, socket) {
                 idProyecto,
                 idMensaje: mensaje.idMensaje,
                 enLaMismaSala: () => idProyectoActual === idProyecto,
+                pregunta: mensaje.texto,
+                contenido: payload.diagrama?.contenido,
               }),
             }
           : undefined;
