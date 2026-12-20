@@ -24,10 +24,12 @@ test('envía el contexto de texto al socket solicitante y acepta su respuesta', 
       assert.deepEqual(payload.mensajes.map((m) => m.role), ['system', 'user']);
       assert.match(payload.mensajes[1].content, /Clase Libro con atributo titulo/);
       assert.equal(payload.tools, undefined);
-      return { ok: true, texto: '  Libro.  ' };
+      return { ok: true, texto: '  Libro.  ', tokens: 7, duracionMs: 1250, origen: 'openai' };
     },
   };
-  assert.equal(await completadorEnDispositivo(socket, referencia)(mensajes), 'Libro.');
+  assert.deepEqual(await completadorEnDispositivo(socket, referencia)(mensajes), {
+    texto: 'Libro.', metadatosIa: { origen: 'qwen', tokens: 7, duracionMs: 1250 },
+  });
 });
 
 test('limita el contexto y conserva la pregunta completa para un modelo pequeño', () => {
@@ -59,7 +61,8 @@ test('revisa el UML de la consulta y no repite las respuestas anteriores del mod
   };
 
   for (const pregunta of ['@IA Dime como ves el diagrama', '@IA revisa el UML actual: citar clases y relaciones reales']) {
-    const texto = await completadorEnDispositivo(socket, { ...referencia, pregunta, contenido })(mensajes);
+    const { texto, metadatosIa } = await completadorEnDispositivo(socket, { ...referencia, pregunta, contenido })(mensajes);
+    assert.deepEqual(metadatosIa, { origen: 'revision-uml' });
     assert.match(texto, /Cliente → Pedido · asociación \(1 \/ sin indicar\)/);
     assert.match(texto, /Revisá las multiplicidades sin indicar en Cliente – Pedido/);
     assert.match(texto, /Elementos sin relaciones: Factura/);
@@ -78,11 +81,11 @@ test('revisa el UML de la consulta y no repite las respuestas anteriores del mod
     },
   };
   const completar = completadorEnDispositivo(socketGenerativo, { ...referencia, pregunta, contenido });
-  assert.equal(await completar([
+  assert.deepEqual(await completar([
     instrucciones, contexto,
     { role: 'assistant', content: 'No veo el diagrama de WhatsApp.' },
     { ...turno, content: pregunta },
-  ]), '1.');
+  ]), { texto: '1.', metadatosIa: { origen: 'qwen', tokens: null, duracionMs: null } });
   assert.doesNotMatch(prompt, /WhatsApp/);
   assert.match(prompt, /Clase Libro/);
   assert.ok(prompt.endsWith(pregunta));
@@ -92,8 +95,8 @@ test('distingue un diagrama vacío de una consulta sin datos del editor', async 
   const socket = { connected: true };
   const pregunta = '@IA revisa el UML actual';
   const revisar = (contenido) => completadorEnDispositivo(socket, { ...referencia, pregunta, contenido })(mensajes);
-  assert.match(await revisar({ nodes: {}, edges: {} }), /está vacío/);
-  assert.match(await revisar(undefined), /No recibí el diagrama/);
+  assert.match((await revisar({ nodes: {}, edges: {} })).texto, /está vacío/);
+  assert.match((await revisar(undefined)).texto, /No recibí el diagrama/);
 });
 
 test('descarta una respuesta si se perdió la sala, incluso con un acuse válido', async () => {

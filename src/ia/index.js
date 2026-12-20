@@ -116,7 +116,7 @@ async function responderPregunta(
           enLlamada,
         });
 
-        const texto =
+        const generada =
           modoCambios === 'disponible'
             ? await responderConCambios({
                 conversacion,
@@ -126,6 +126,10 @@ async function responderPregunta(
                 completarConHerramientasFn,
               })
             : await completarFn(conversacion);
+
+        const { texto, metadatosIa } = typeof generada === 'string'
+          ? { texto: generada, metadatosIa: { origen: 'openai' } }
+          : generada;
 
         // Por voz se contesta con voz. Si la sintesis falla, la respuesta no se pierde:
         // llega como texto, que es mejor que un error despues de haberla pensado.
@@ -139,7 +143,7 @@ async function responderPregunta(
           }
         }
 
-        const respuesta = await guardar(idProyecto, { texto, respondeA, mencionA, audio });
+        const respuesta = await guardar(idProyecto, { texto, respondeA, mencionA, audio, metadatosIa });
         emitir('mensaje', respuesta);
       } finally {
         emitir('ia-escribiendo', { activo: false, respondeA });

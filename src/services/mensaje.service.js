@@ -99,12 +99,13 @@ async function enviar(idProyecto, idUsuario, { idCliente, texto } = {}) {
  * La respuesta de la IA a una pregunta, dirigida a quien pregunto. Con `audio`, es una
  * nota de voz (CU-03) y el texto va como su transcripcion.
  */
-async function guardarRespuestaIA(idProyecto, { texto, respondeA, mencionA, audio = null }) {
+async function guardarRespuestaIA(idProyecto, { texto, respondeA, mencionA, audio = null, metadatosIa = null }) {
   return repository.crear({
     autor: 'IA',
     idProyecto,
     respondeA,
     mencionA,
+    ...(metadatosIa ? { metadatosIa } : {}),
     ...(audio
       ? { tipo: 'VOZ', texto: '', transcripcion: texto, audio: audio.clave, audioTipo: audio.mime }
       : { texto }),

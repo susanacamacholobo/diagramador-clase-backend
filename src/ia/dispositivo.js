@@ -5,6 +5,8 @@ const { pideRevisionGeneral, revisarDiagrama } = require('./revision');
 const PLAZO_MS = 90_000;
 const LIMITE_CONTEXTO = 6_500;
 
+const metrica = (valor, maximo) => Number.isSafeInteger(valor) && valor >= 0 && valor <= maximo ? valor : null;
+
 function mensajesParaDispositivo(mensajes) {
   const pregunta = mensajes.at(-1).content;
   // Los turnos anteriores de IA pueden describir un diagrama que ya cambió.
@@ -29,7 +31,9 @@ function completadorEnDispositivo(socket, { idProyecto, idMensaje, enLaMismaSala
     const errorConexion = () => new AppError('El dispositivo que envió la consulta se desconectó o cambió de proyecto.', 503);
     if (!socket.connected || !enLaMismaSala()) throw errorConexion();
 
-    if (pideRevisionGeneral(pregunta)) return revisarDiagrama(contenido);
+    if (pideRevisionGeneral(pregunta)) {
+      return { texto: revisarDiagrama(contenido), metadatosIa: { origen: 'revision-uml' } };
+    }
 
     let resultado;
     try {
@@ -48,7 +52,14 @@ function completadorEnDispositivo(socket, { idProyecto, idMensaje, enLaMismaSala
     if (!texto || texto.length > MAX_LARGO_TEXTO) {
       throw new AppError('La IA de este dispositivo no pudo generar una respuesta. Comprobá que el modelo esté listo y volvé a intentar.', 502);
     }
-    return texto;
+    return {
+      texto,
+      metadatosIa: {
+        origen: 'qwen',
+        tokens: metrica(resultado.tokens, 4096),
+        duracionMs: metrica(resultado.duracionMs, PLAZO_MS),
+      },
+    };
   };
 }
 

@@ -136,6 +136,7 @@ test('responderPregunta: avisa, responde a quien pregunto y apaga el indicador',
   assert.equal(eventos[1][1].texto, 'Hola Ana');
   assert.equal(eventos[1][1].respondeA, 'q1');
   assert.equal(eventos[1][1].mencionA, 'u-ana');
+  assert.deepEqual(eventos[1][1].metadatosIa, { origen: 'openai' });
   assert.equal(eventos[2][1].activo, false);
   assert.match(recibido[recibido.length - 1].content, /^Ana te pregunta/);
 });

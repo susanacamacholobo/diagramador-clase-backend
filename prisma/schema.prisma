@@ -80,6 +80,9 @@ model Mensaje {
   duracionMs    Int?
   transcripcion String?
 
+  // Origen y métricas de la generación. Los mensajes anteriores a este registro quedan sin datos.
+  metadatosIa Json?
+
   // Id que genera el cliente antes de enviar. Si el ack se pierde y el mensaje se
   // reintenta, el servidor lo reconoce y no lo guarda dos veces.
   idCliente String?

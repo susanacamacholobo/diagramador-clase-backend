@@ -20,6 +20,7 @@ const seleccion = {
   respondeA: true,
   duracionMs: true,
   transcripcion: true,
+  metadatosIa: true,
   // La clave en disco se lee solo para saber si hay audio (`tieneAudio`); `aPublico` la
   // quita. El cliente pide el audio por el id del mensaje: donde esta guardado no le sirve.
   audio: true,

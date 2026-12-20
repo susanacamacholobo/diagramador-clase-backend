@@ -435,7 +435,9 @@ function crearServidorDeSockets(httpServer) {
       return true;
     },
     guardarResultado: (idProyecto, { texto, mencionA }) =>
-      mensajeService.guardarRespuestaIA(idProyecto, { texto, respondeA: null, mencionA }),
+      mensajeService.guardarRespuestaIA(idProyecto, {
+        texto, respondeA: null, mencionA, metadatosIa: { origen: 'sistema' },
+      }),
     // CU-05: lo conservado queda como version. El diagrama se le pide a la sala, que ya
     // tiene el cambio aplicado; si se fueron todos, lo ultimo guardado.
     alConservar: async (idProyecto, votacion) => {

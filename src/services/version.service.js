@@ -192,6 +192,7 @@ async function registrarRestauracion(idProyecto, datos) {
     texto: textoDeRestauracion(datos),
     respondeA: null,
     mencionA: null,
+    metadatosIa: { origen: 'sistema' },
   });
   emisor.emitirASala(idProyecto, 'mensaje', mensaje);
 }
