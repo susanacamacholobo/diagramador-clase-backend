@@ -7,6 +7,7 @@ const proyectoRepository = require('../repositories/proyecto.repository');
 const mensajeService = require('../services/mensaje.service');
 const versionService = require('../services/version.service');
 const ia = require('../ia');
+const { completadorEnDispositivo } = require('../ia/dispositivo');
 const votaciones = require('../votacion');
 const {
   registrarIo,
@@ -247,7 +248,7 @@ function registrar(io, socket) {
    * El ack lleva el mensaje guardado: es lo que convierte el "enviando..." del cliente en
    * un mensaje real. Si no llega, el cliente reintenta con el mismo `idCliente`.
    */
-  socket.on('mensaje', async (payload = {}, respuesta) => {
+  async function enviarMensaje(payload = {}, respuesta, enDispositivo = false) {
     const responder = typeof respuesta === 'function' ? respuesta : () => {};
 
     if (!idProyectoActual) {
@@ -273,6 +274,15 @@ function registrar(io, socket) {
       io.to(nombre).emit('mensaje', mensaje);
 
       if (ia.mencionaIA(mensaje.texto)) {
+        const deps = enDispositivo
+          ? {
+              completarFn: completadorEnDispositivo(socket, {
+                idProyecto,
+                idMensaje: mensaje.idMensaje,
+                enLaMismaSala: () => idProyectoActual === idProyecto,
+              }),
+            }
+          : undefined;
         void ia.responderPregunta({
           idProyecto,
           pregunta: mensaje,
@@ -280,8 +290,8 @@ function registrar(io, socket) {
           nombreProyecto: nombreProyectoActual,
           participantes: () => nombresEnSala(idProyecto),
           emitir: (evento, datos) => io.to(nombre).emit(evento, datos),
-          cambios: votaciones.cambiosPara(idProyecto, idDeSocket(socket)),
-        });
+          cambios: enDispositivo ? null : votaciones.cambiosPara(idProyecto, idDeSocket(socket)),
+        }, deps);
       } else {
         // CU-04: "si", "dale", "no, descartalo" mientras la sala vota.
         void votaciones.votarPorMensaje(idProyecto, socket.data.usuario, mensaje.texto);
@@ -293,7 +303,11 @@ function registrar(io, socket) {
         message: error.isOperational ? error.message : 'No se pudo enviar el mensaje.',
       });
     }
-  });
+  }
+
+  socket.on('mensaje', (payload, respuesta) => enviarMensaje(payload, respuesta));
+  // Un servidor anterior ignora este evento, con lo que jamás envía la consulta a OpenAI.
+  socket.on('mensaje:dispositivo', (payload, respuesta) => enviarMensaje(payload, respuesta, true));
 
   /** Un voto con los botones del chat (CU-04). */
   socket.on('votar', async ({ idPropuesta, voto } = {}, respuesta) => {
